@@ -469,9 +469,7 @@ function toMarkdown(data, options = {}) {
     let markdown = data.contentMarkdown;
 
     // Replace image URLs with local paths if available
-    for (const [remoteUrl, localPath] of localImages.entries()) {
-      markdown = markdown.replace(new RegExp(remoteUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), localPath);
-    }
+    markdown = replaceRemoteImagesWithLocalPaths(markdown, localImages);
 
     lines.push(markdown);
   } else {
@@ -507,6 +505,40 @@ function toMarkdown(data, options = {}) {
   }
 
   return lines.join('\n').trimEnd() + '\n';
+}
+
+function replaceRemoteImagesWithLocalPaths(markdown, localImages) {
+  let output = String(markdown || '');
+  for (const [remoteUrl, localPath] of localImages.entries()) {
+    if (!remoteUrl || !localPath) continue;
+
+    // Exact match replacement
+    output = output.replace(new RegExp(escapeRegExp(remoteUrl), 'g'), localPath);
+
+    // Fallback replacement by media key, covers query mismatch like name=900x900 vs name=orig
+    const mediaKey = extractMediaKey(remoteUrl);
+    if (!mediaKey) continue;
+
+    const mediaUrlPattern = new RegExp(
+      `https?:\\/\\/pbs\\.twimg\\.com\\/media\\/${escapeRegExp(mediaKey)}(?:\\?[^)\\s]*)?`,
+      'g'
+    );
+    output = output.replace(mediaUrlPattern, localPath);
+  }
+  return output;
+}
+
+function extractMediaKey(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.pathname.split('/').pop() || '';
+  } catch {
+    return '';
+  }
+}
+
+function escapeRegExp(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function esc(s) { return String(s || '').replace(/"/g, '\\"'); }

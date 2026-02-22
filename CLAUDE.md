@@ -7,15 +7,17 @@
 2. **决策确认**: 遇到不确定的代码设计问题时，必须先询问 Boss，不得直接行动。
 
 3. **代码兼容性**: 不能写兼容性代码，除非 Boss 主动要求。
+4. **编码格式**：utf-8格式
    
 
 ## 项目概述
 
-Chrome 浏览器扩展，用于将 X (Twitter) 长文章和推文串保存为 Markdown 格式，支持图片下载和 Obsidian vault 集成。
+Chrome 浏览器扩展，用于将 X (Twitter) 长文页面保存为 Markdown 格式（仅支持长文，不支持普通推文/推文串），支持图片下载和 Obsidian vault 集成。
 
 **核心特性**：
 - ✅ 安全方案：DOM 解析 + Mozilla Readability，无封号风险
-- ✅ 自动提取：文章标题、正文、作者、日期、图片
+- ✅ 长文入口识别：支持 `/status/{id}` 长文视图和 `/i/article/{id}`
+- ✅ 自动提取：长文标题、正文、作者、日期、图片
 - ✅ Markdown 转换：使用 Turndown 库，支持 GFM 扩展
 - ✅ 图片下载：自动下载到本地，Markdown 引用本地路径
 - ✅ 双保存模式：FileSystem Access API（Obsidian vault）或 Chrome Downloads API
@@ -220,6 +222,28 @@ const prefixedImgFilename = `${safeAuthor}_${filename}`;
 localImages.set(imgUrl, `./${prefixedImgFilename}`);
 ```
 
+### 问题 5：`/status/{id}` 长文只保存图片无正文（2026-02-22）
+
+**现象**：下载得到的 Markdown 只有图片链接，没有正文。
+
+**原因**：
+- 旧的降级提取逻辑按推文串处理 `/status/{id}` 页面，会扫描 conversation 区域并抓取大量图片。
+- 长文正文实际位于 `longformRichTextComponent`，不在普通 `tweetText` 节点中。
+
+**修复**：
+```javascript
+// popup.js：移除简化 fallback，不再注入 extractThread
+// 失败时只重注入正式提取脚本（Readability + Turndown + content.js）后重试
+
+// content.js：/status/* 先判断长文容器，再走 extractStatusLongform()
+if (isStatusPage && hasStatusLongform()) {
+  return extractStatusLongform(url);
+}
+
+// 写入前做正文硬校验，正文为空直接报错，不生成坏文件
+if (!hasExtractedBody(data)) { throw new Error('没有提取到长文正文'); }
+```
+
 ---
 
 ## 数据流程
@@ -247,11 +271,13 @@ popup.js: saveBtn click
     ↓
 chrome.tabs.sendMessage({ action: 'extract' })
     ↓
-content.js: extractArticle()
-    ├─ Readability.parse() → article.content (HTML)
-    ├─ 提取图片 URLs
-    ├─ Turndown.turndown() → contentMarkdown
-    └─ return { contentMarkdown, images, metadata }
+content.js: extractContent(url)
+    ├─ /status/{id}：检测 longform 容器
+    │   ├─ longformRichTextComponent → Turndown → contentMarkdown
+    │   └─ 仅在长文区域提取图片 URLs
+    └─ /i/article/{id}：Readability.parse() → contentMarkdown
+    ↓
+popup.js：正文硬校验（为空则中止保存）
     ↓
 popup.js: toMarkdown()
     ├─ 拼接 YAML front matter
@@ -270,9 +296,10 @@ popup.js: 保存流程
 
 ```javascript
 {
-  type: 'article',           // 或 'thread'
+  type: 'article',
   url: 'https://x.com/...',
-  articleId: '1234567890',   // 从 URL 提取
+  tweetId: '2024480205231051053',    // /status/{id} 长文时
+  articleId: '1234567890',           // /i/article/{id} 时
   title: '文章标题',
   author: '作者名',
   authorHandle: 'username',
@@ -326,7 +353,7 @@ articleId: "1234567890"
 ### 使用
 
 1. **正常登录 X**（浏览器保持登录状态）
-2. 打开 X 长文页面（`https://x.com/i/article/...`）或推文串
+2. 打开 X 长文页面（`https://x.com/<user>/status/<id>` 的长文视图，或 `https://x.com/i/article/...`）
 3. 点击扩展图标
 4. **首次使用**：
    - 选择"选择 Obsidian vault 路径"（推荐）
@@ -348,9 +375,10 @@ articleId: "1234567890"
 ### 已知限制
 
 1. **仅支持已登录状态**：必须在浏览器中登录 X
-2. **页面需完全加载**：等待文章完全显示后再保存
-3. **图片格式**：仅支持 `pbs.twimg.com` 的图片
-4. **视频不支持**：暂不支持视频下载（只保存封面）
+2. **仅支持长文页面**：不支持普通推文和推文串导出
+3. **页面需完全加载**：等待长文正文完全显示后再保存
+4. **图片格式**：仅支持 `pbs.twimg.com` 的图片
+5. **视频不支持**：暂不支持视频下载（只保存封面）
 
 ### 浏览器兼容性
 
@@ -387,6 +415,15 @@ articleId: "1234567890"
 ---
 
 ## 开发记录
+
+### 2026-02-22
+
+- ✅ 收敛为“长文专用”提取路径，不再支持推文串导出
+- ✅ 修复 `/status/{id}` 长文仅有图片无正文的问题
+- ✅ 新增长文容器识别：`twitterArticleRichTextView` / `longformRichTextComponent`
+- ✅ 移除 popup 内联 `extractThread` 降级提取逻辑
+- ✅ 增加正文硬校验：正文为空时中止保存并提示错误
+- ✅ 更新项目文档
 
 ### 2025-02-23
 
@@ -430,5 +467,5 @@ MIT License
 
 ---
 
-**最后更新**：2025-02-23
+**最后更新**：2026-02-22
 **维护者**：zkwhn + Claude (Anthropic)

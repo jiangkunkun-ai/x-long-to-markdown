@@ -58,7 +58,9 @@ function extractArticlePage(url) {
     const coverImage = images[0] || '';
 
     const turndownService = createTurndownService();
-    const contentMarkdown = turndownService.turndown(article.content).trim();
+    const contentMarkdown = postProcessMarkdown(
+        turndownService.turndown(article.content).trim()
+    );
 
     if (!hasEnoughBody(contentMarkdown, article.textContent)) {
         return { error: '长文正文为空，提取已中止' };
@@ -103,7 +105,9 @@ function extractStatusLongform(url) {
     const coverImage = images[0] || '';
 
     const turndownService = createTurndownService();
-    const contentMarkdown = turndownService.turndown(longformRoot.innerHTML).trim();
+    const contentMarkdown = postProcessMarkdown(
+        turndownService.turndown(longformRoot.innerHTML).trim()
+    );
     const textContent = longformRoot.innerText?.trim() || '';
 
     if (!hasEnoughBody(contentMarkdown, textContent)) {
@@ -179,6 +183,27 @@ function normalizeMediaUrl(url) {
     } catch {
         return url;
     }
+}
+
+function postProcessMarkdown(markdown) {
+    let output = String(markdown || '');
+    output = unwrapArticleMediaLinkedImages(output);
+    output = fixBrokenHeadings(output);
+    return output.trim();
+}
+
+function unwrapArticleMediaLinkedImages(markdown) {
+    return String(markdown || '').replace(
+        /\[\s*\n+\s*(!\[[^\]]*]\(https?:\/\/pbs\.twimg\.com\/media\/[^)\s]+(?:\?[^)\s]*)?\))\s*\n+\s*]\((?:https?:\/\/(?:x|twitter)\.com)?\/[^)\s]+\/article\/\d+\/media\/\d+\)/g,
+        '$1'
+    );
+}
+
+function fixBrokenHeadings(markdown) {
+    return String(markdown || '').replace(
+        /^(#{1,6})[ \t]*\n+(?![ \t]*#)([^\n]+)$/gm,
+        '$1 $2'
+    );
 }
 
 function hasEnoughBody(markdown, plainText) {
