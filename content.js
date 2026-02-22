@@ -1,118 +1,76 @@
-// content.js - X content extraction using Readability
-// Mozilla Readability: extracts main content
-// Turndown: converts HTML to Markdown
+// content.js - X longform extraction using Readability + Turndown
+
+console.log('[X→MD Content] Script loaded');
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.action === 'extract') {
-        try {
-            const result = extractContent(message.url);
-            sendResponse(result);
-        } catch (error) {
-            sendResponse({ error: error.message });
-        }
+    if (message.action !== 'extract') return false;
+    try {
+        const result = extractContent(message.url || window.location.href);
+        sendResponse(result);
+    } catch (error) {
+        sendResponse({ error: error.message });
     }
     return true;
 });
 
 function extractContent(url) {
-    const isArticle = /\/i\/article\/\d+/.test(url);
-    const isTweet = /\/status\/\d+/.test(url);
+    const isArticlePage = /\/i\/article\/\d+/.test(url);
+    const isStatusPage = /\/status\/\d+/.test(url);
 
-    if (isArticle) return extractArticle(url);
-    if (isTweet) return extractThread(url);
-    return { error: '不支持的页面类型' };
+    if (isArticlePage) return extractArticlePage(url);
+    if (isStatusPage) {
+        if (!hasStatusLongform()) {
+            return { error: '当前 status 页面不是长文视图，无法提取正文' };
+        }
+        return extractStatusLongform(url);
+    }
+    return { error: '仅支持 X 长文页面' };
 }
 
-function extractArticle(url) {
-    console.log('[X→MD] Starting extraction for URL:', url);
-
-    // Clone document for Readability (it modifies the DOM)
+function extractArticlePage(url) {
     const documentClone = document.cloneNode(true);
 
-    // Extract metadata before Readability
-    const title = document.querySelector('h1')?.innerText?.trim()
+    const fallbackTitle = document.querySelector('h1')?.innerText?.trim()
         || document.querySelector('meta[property="og:title"]')?.content
         || document.title;
-
     const authorEl = document.querySelector('[data-testid="User-Name"]');
-    const author = authorEl?.innerText?.trim().split('\n')[0] || '';
-
+    const { author, authorHandle } = parseAuthorInfo(authorEl?.innerText);
     const timeEl = document.querySelector('time');
     const date = timeEl?.getAttribute('datetime') || new Date().toISOString();
+    const articleId = url.match(/\/article\/(\d+)/)?.[1] || String(Date.now());
 
-    // Extract article ID from URL
-    const articleIdMatch = url.match(/\/article\/(\d+)/);
-    const articleId = articleIdMatch?.[1] || String(Date.now());
-
-    // Use Readability to extract main content
     let article;
     try {
-        article = new Readability(documentClone, {
-            charThreshold: 100,
-            classesToPreserve: ['highlight', 'code', 'pre']
-        }).parse();
+        article = new Readability(documentClone, { charThreshold: 100 }).parse();
     } catch (e) {
-        console.error('[X→MD] Readability failed:', e);
-        return { error: 'Readability 提取失败：' + e.message };
+        return { error: '长文提取失败：' + e.message };
     }
-
-    console.log('[X→MD] Readability result:', article);
-    console.log('[X→MD] Article content length:', article?.content?.length);
-    console.log('[X→MD] Article textContent length:', article?.textContent?.length);
 
     if (!article || !article.content) {
-        console.warn('[X→MD] No content found by Readability');
-        return { error: '未找到文章内容，请确保页面已完全加载' };
+        return { error: '未找到长文正文' };
     }
 
-    // Extract images from the parsed content
-    const images = [];
     const tempDiv = document.createElement('div');
     tempDiv.innerHTML = article.content;
+    const images = [...tempDiv.querySelectorAll('img[src*="pbs.twimg.com/media"]')]
+        .map((img) => normalizeMediaUrl(img.src))
+        .filter(Boolean);
+    const coverImage = images[0] || '';
 
-    tempDiv.querySelectorAll('img').forEach(img => {
-        const src = img.src;
-        if (src && src.includes('pbs.twimg.com') && !src.includes('profile_images')) {
-            images.push(src);
-        }
-    });
+    const turndownService = createTurndownService();
+    const contentMarkdown = turndownService.turndown(article.content).trim();
 
-    // Get cover image
-    const coverImg = document.querySelector('img[src*="pbs.twimg.com"]');
-    const coverImage = coverImg?.src || '';
-    if (coverImage && !images.includes(coverImage)) {
-        images.unshift(coverImage);
+    if (!hasEnoughBody(contentMarkdown, article.textContent)) {
+        return { error: '长文正文为空，提取已中止' };
     }
-
-    // Convert HTML to Markdown using Turndown
-    const turndownService = new TurndownService({
-        headingStyle: 'atx',
-        hr: '---',
-        bulletListMarker: '-',
-        codeBlockStyle: 'fenced',
-        emDelimiter: '*',
-        strongDelimiter: '**',
-        linkStyle: 'inlined'
-    });
-
-    // Use GFM plugin for tables, strikethrough, etc.
-    if (typeof turndownPluginGfm !== 'undefined') {
-        turndownService.use(turndownPluginGfm.gfm);
-    }
-
-    // Remove unwanted elements
-    turndownService.remove(['script', 'style', 'iframe', 'noscript']);
-
-    // Convert to Markdown
-    const contentMarkdown = turndownService.turndown(article.content);
 
     return {
         type: 'article',
         url,
         articleId,
-        title: article.title || title,
+        title: article.title || fallbackTitle,
         author,
-        authorHandle: author,
+        authorHandle,
         date,
         coverImage,
         contentMarkdown,
@@ -121,58 +79,115 @@ function extractArticle(url) {
     };
 }
 
-function extractThread(url) {
-    const tweetIdMatch = url.match(/\/status\/(\d+)/);
-    const tweetId = tweetIdMatch?.[1] || String(Date.now());
-
-    const allTweetArticles = [...document.querySelectorAll('article[data-testid="tweet"]')];
-    if (allTweetArticles.length === 0) {
-        return { error: '未找到推文内容，请确保页面已完全加载' };
+function extractStatusLongform(url) {
+    const tweetId = url.match(/\/status\/(\d+)/)?.[1] || String(Date.now());
+    const longformRoot = document.querySelector('[data-testid="longformRichTextComponent"]');
+    if (!longformRoot) {
+        return { error: '未找到长文正文容器' };
     }
 
-    const primaryTweet = allTweetArticles.find((article) =>
-        article.querySelector(`a[href*="/status/${tweetId}"]`)
-    );
-    const tweetArticles = primaryTweet ? [primaryTweet] : allTweetArticles;
+    const targetTweet = findTargetStatusTweet(tweetId);
+    const authorEl = targetTweet.querySelector('[data-testid="User-Name"]');
+    const { author, authorHandle: parsedHandle } = parseAuthorInfo(authorEl?.innerText);
+    const authorHandle = parsedHandle || (url.match(/x\.com\/([^/]+)\//)?.[1] || '');
+    const date = targetTweet.querySelector('time')?.getAttribute('datetime') || new Date().toISOString();
+    const title = document.querySelector('[data-testid="twitter-article-title"]')?.innerText?.trim()
+        || document.querySelector('meta[property="og:title"]')?.content
+        || `${author}的长文`;
 
-    const firstTweet = tweetArticles[0];
-    const authorEl = firstTweet.querySelector('[data-testid="User-Name"]');
-    const authorText = authorEl?.innerText?.trim() || '';
-    const [displayName, handle] = authorText.split('\n');
-    const author = displayName || '';
-    const authorHandle = handle?.replace('@', '') || '';
+    const articleView = document.querySelector('[data-testid="twitterArticleReadView"]');
+    const imageScope = articleView || longformRoot;
+    const images = [...imageScope.querySelectorAll('img[src*="pbs.twimg.com/media"]')]
+        .map((img) => normalizeMediaUrl(img.src))
+        .filter(Boolean);
+    const coverImage = images[0] || '';
 
-    const timeEl = firstTweet.querySelector('time');
-    const date = timeEl?.getAttribute('datetime') || new Date().toISOString();
+    const turndownService = createTurndownService();
+    const contentMarkdown = turndownService.turndown(longformRoot.innerHTML).trim();
+    const textContent = longformRoot.innerText?.trim() || '';
 
-    const blocks = [];
-    const images = [];
-
-    for (const tweet of tweetArticles) {
-        const textEl = tweet.querySelector('[data-testid="tweetText"]');
-        if (textEl) {
-            const text = textEl.innerText.trim();
-            if (text) blocks.push({ type: 'p', text });
-        }
-
-        tweet.querySelectorAll('img[src*="pbs.twimg.com"]').forEach(img => {
-            const src = img.src;
-            if (src && !src.includes('profile_images') && !images.includes(src)) {
-                blocks.push({ type: 'image', src, alt: img.alt || '' });
-                images.push(src);
-            }
-        });
+    if (!hasEnoughBody(contentMarkdown, textContent)) {
+        return { error: '长文正文为空，提取已中止' };
     }
 
     return {
-        type: 'thread',
+        type: 'article',
         url,
         tweetId,
-        title: `${author}的推文`,
+        title,
         author,
         authorHandle,
         date,
-        blocks,
-        images: [...new Set(images)]
+        coverImage,
+        contentMarkdown,
+        images: [...new Set(images)],
+        textContent
     };
+}
+
+function hasStatusLongform() {
+    return Boolean(
+        document.querySelector('[data-testid="twitterArticleRichTextView"]')
+        || document.querySelector('[data-testid="longformRichTextComponent"]')
+    );
+}
+
+function findTargetStatusTweet(tweetId) {
+    const tweets = document.querySelectorAll('article[data-testid="tweet"]');
+    for (const tweet of tweets) {
+        const permalink = tweet.querySelector(`a[href*="/status/${tweetId}"]`);
+        if (permalink) return tweet;
+    }
+    return tweets[0] || document;
+}
+
+function parseAuthorInfo(rawText) {
+    const lines = String(rawText || '')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+    const author = lines[0] || '';
+    const handleLine = lines.find((line) => line.startsWith('@')) || '';
+    return {
+        author,
+        authorHandle: handleLine.replace(/^@/, '')
+    };
+}
+
+function createTurndownService() {
+    const turndownService = new TurndownService({
+        headingStyle: 'atx',
+        hr: '---',
+        bulletListMarker: '-',
+        codeBlockStyle: 'fenced'
+    });
+    if (typeof turndownPluginGfm !== 'undefined') {
+        turndownService.use(turndownPluginGfm.gfm);
+    }
+    turndownService.remove(['script', 'style', 'iframe', 'noscript']);
+    return turndownService;
+}
+
+function normalizeMediaUrl(url) {
+    try {
+        const parsed = new URL(url);
+        const name = parsed.searchParams.get('name');
+        if (name && name !== 'orig') {
+            parsed.searchParams.set('name', 'orig');
+        }
+        return parsed.toString();
+    } catch {
+        return url;
+    }
+}
+
+function hasEnoughBody(markdown, plainText) {
+    const mdText = String(markdown || '')
+        .replace(/!\[[^\]]*]\([^)]*\)/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const plain = String(plainText || '')
+        .replace(/\s+/g, '')
+        .trim();
+    return mdText.length >= 20 || plain.length >= 20;
 }
