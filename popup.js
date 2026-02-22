@@ -1,4 +1,4 @@
-﻿// popup.js
+// popup.js
 
 // ─── IndexedDB helpers for persisting FileSystemDirectoryHandle ───────────────
 const DB_NAME = 'x2md';
@@ -86,8 +86,10 @@ const statusBox = $('statusBox');
 const subPathInput = $('subPath');
 const mediaModeInputs = document.querySelectorAll('input[name="mediaMode"]');
 const fileNameModeInputs = document.querySelectorAll('input[name="fileNameMode"]');
+const FOLDER_LABEL_KEY = 'savedFolderLabel';
 
 let currentDirHandle = null;
+let savedFolderLabel = '';
 
 // ─── Status helpers ───────────────────────────────────────────────────────────
 function setStatus(msg, type = 'info') {
@@ -102,6 +104,14 @@ function setLoading(msg) {
 function clearStatus() {
   statusBox.className = 'status-box hidden';
   saveBtn.disabled = false;
+}
+
+function storageGet(keys) {
+  return new Promise((resolve) => chrome.storage.local.get(keys, resolve));
+}
+
+function storageSet(values) {
+  return new Promise((resolve) => chrome.storage.local.set(values, resolve));
 }
 
 function isSupportedLongformUrl(url) {
@@ -133,28 +143,27 @@ function hasExtractedBody(data) {
 // ─── Load saved settings ──────────────────────────────────────────────────────
 async function init() {
   // Load settings
-  chrome.storage.local.get(['subPath', 'mediaMode', 'fileNameMode'], (s) => {
-    if (s.subPath) subPathInput.value = s.subPath;
-    if (s.mediaMode) mediaModeInputs.forEach(r => r.checked = r.value === s.mediaMode);
-    if (s.fileNameMode) fileNameModeInputs.forEach(r => r.checked = r.value === s.fileNameMode);
-  });
+  const s = await storageGet(['subPath', 'mediaMode', 'fileNameMode', FOLDER_LABEL_KEY]);
+  if (s.subPath) subPathInput.value = s.subPath;
+  if (s.mediaMode) mediaModeInputs.forEach(r => r.checked = r.value === s.mediaMode);
+  if (s.fileNameMode) fileNameModeInputs.forEach(r => r.checked = r.value === s.fileNameMode);
 
-  // Load stored directory handle
+  savedFolderLabel = String(s[FOLDER_LABEL_KEY] || '').trim();
+  if (savedFolderLabel) {
+    showFolder(savedFolderLabel);
+  }
+
+  // Load stored directory handle if available.
+  // Do not show warning text in UI; re-auth is handled on actual save click.
   currentDirHandle = await getStoredHandle();
-  if (currentDirHandle) {
-    // Verify permission is still valid
-    try {
-      const perm = await currentDirHandle.queryPermission({ mode: 'readwrite' });
-      if (perm === 'granted') {
-        showFolder(currentDirHandle.name);
-      } else {
-        // Permission lapsed — ask to re-grant on next use
-        showFolder(currentDirHandle.name + ' ⚠️ 需要重新授权');
-      }
-    } catch {
-      currentDirHandle = null;
-      await clearHandle();
-    }
+  if (!currentDirHandle) return;
+
+  try {
+    await currentDirHandle.queryPermission({ mode: 'readwrite' });
+    showFolder(currentDirHandle.name || savedFolderLabel);
+  } catch {
+    currentDirHandle = null;
+    await clearHandle();
   }
 }
 
@@ -177,7 +186,9 @@ pickFolderBtn.addEventListener('click', async () => {
   try {
     const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
     currentDirHandle = handle;
+    savedFolderLabel = handle.name;
     await storeHandle(handle);
+    await storageSet({ [FOLDER_LABEL_KEY]: handle.name });
     showFolder(handle.name);
   } catch (err) {
     if (err.name !== 'AbortError') {
@@ -188,7 +199,9 @@ pickFolderBtn.addEventListener('click', async () => {
 
 clearFolderBtn.addEventListener('click', async () => {
   currentDirHandle = null;
+  savedFolderLabel = '';
   await clearHandle();
+  await storageSet({ [FOLDER_LABEL_KEY]: '' });
   resetFolder();
 });
 
@@ -197,7 +210,7 @@ function saveSettings() {
   chrome.storage.local.set({
     subPath: subPathInput.value.trim(),
     mediaMode: [...mediaModeInputs].find(r => r.checked)?.value ?? 'download',
-    fileNameMode: [...fileNameModeInputs].find(r => r.checked)?.value ?? 'id',
+    fileNameMode: [...fileNameModeInputs].find(r => r.checked)?.value ?? 'title',
   });
 }
 subPathInput.addEventListener('input', saveSettings);
@@ -209,7 +222,7 @@ saveBtn.addEventListener('click', async () => {
   saveSettings();
   const subPath = subPathInput.value.trim();
   const mediaMode = [...mediaModeInputs].find(r => r.checked)?.value ?? 'download';
-  const fileNameMode = [...fileNameModeInputs].find(r => r.checked)?.value ?? 'id';
+  const fileNameMode = [...fileNameModeInputs].find(r => r.checked)?.value ?? 'title';
 
   setLoading('正在获取当前标签页...');
 
@@ -279,6 +292,12 @@ saveBtn.addEventListener('click', async () => {
     console.log('[X→MD Popup] Generated markdown preview:', testMarkdown.slice(0, 500));
 
     setLoading(`已提取：${data.title || '无标题'}。正在保存...`);
+
+    if (!currentDirHandle && savedFolderLabel) {
+      setStatus('❌ 已配置保存文件夹，但当前不可用。请点击“重新选择”后再保存。', 'error');
+      saveBtn.disabled = false;
+      return;
+    }
 
     if (currentDirHandle) {
       // ── FileSystem Access API path ──────────────────────────────────────────
