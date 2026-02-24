@@ -1,55 +1,73 @@
 # X to Markdown Chrome Extension
 
-将 X (Twitter) 的长文章和推文串保存为 Markdown 格式，自动下载图片到本地，支持 Obsidian vault 路径。
+将 X（Twitter）长文页面保存为 Markdown，支持图片本地化和 Obsidian vault 集成。
 
-## ✨ 功能
+## 功能
 
-- 📄 **X Article** 长文章完整提取（标题、段落、图片、列表、引用）
-- 🧵 **Tweet Thread** 推文串提取
-- 🖼️ **图片本地化**：自动下载图片到 `imgs/` 目录，并在 Markdown 中使用本地相对路径
-- 📋 **YAML Front Matter**：包含 URL、作者、日期、来源等元信息
-- 📁 **自定义保存路径**：支持设置 Obsidian vault 的相对路径
+- 仅支持 X 长文页面导出（不是普通推文/推文串）
+- 支持两类入口：`/status/{id}` 长文视图、`/i/article/{id}`
+- 提取标题、正文、作者、日期、图片
+- 使用 Readability + Turndown 转换为 Markdown（含 YAML front matter）
+- 图片可下载到本地并替换为本地相对路径
+- 支持 FileSystem Access API（直接保存到你选择的文件夹）
+- 支持 Chrome Downloads API 回退模式（未选择文件夹时）
 
-## 📦 安装方法（开发者模式）
+## 当前保存行为（重要）
 
-1. 打开 Chrome 浏览器，访问 `chrome://extensions/`
-2. 右上角开启 **「开发者模式」**
-3. 点击 **「加载已解压的扩展程序」**
-4. 选择本项目目录：`c:\Users\zkwhn\Desktop\x-long-to-markdown`
-5. 扩展安装完成，工具栏会出现图标
+### 1) 选择了保存文件夹（推荐）
 
-## ⚙️ 配置说明
+保存到：`{你选择的文件夹}/{子路径(可选)}/`
 
-点击工具栏中的扩展图标，在弹出窗口中配置：
+- Markdown 文件直接保存到该目录（扁平，不再按账号建子目录）
+- 所有图片统一保存到 `imgs/` 子目录
+- 图片命名格式：`authorHandle_sourceId_mediaKey.ext`
+- 图片同名：自动追加序号 `_2`、`_3`...（永不覆盖）
+- Markdown 同名：自动追加序号 `_2`、`_3`...（永不覆盖）
+
+目录示例：
+
+```text
+MyVault/
+└── inbox/
+    ├── 文章标题.md
+    ├── 文章标题_2.md
+    └── imgs/
+        ├── username_1890012345678901234_AbCdEfGhIjK.jpg
+        └── username_1890012345678901234_AbCdEfGhIjK_2.jpg
+```
+
+### 2) 未选择保存文件夹（下载目录回退）
+
+- 走 Chrome Downloads API
+- Markdown 与图片都会保存到浏览器下载目录（平铺）
+- Chrome 负责同名处理（`conflictAction: uniquify`）
+
+## 安装（开发者模式）
+
+1. 打开 `chrome://extensions/`
+2. 开启右上角“开发者模式”
+3. 点击“加载已解压的扩展程序”
+4. 选择当前项目目录
+
+## 使用步骤
+
+1. 在浏览器中登录 X
+2. 打开长文页面（`/status/{id}` 长文视图或 `/i/article/{id}`）
+3. 点击扩展图标
+4. 可选：选择保存文件夹、设置子路径
+5. 选择图片处理方式和文件命名方式
+6. 点击“保存当前文章”
+
+## 配置项说明
 
 | 设置项 | 说明 |
-|--------|------|
-| **保存路径** | 相对于 Chrome 下载目录的子文件夹路径，例如 `Obsidian/X文章` |
-| **图片处理** | 下载到本地（推荐）/ 保留远程 URL |
-| **文件命名** | 按推文 ID 命名 / 按文章标题命名 |
+| --- | --- |
+| 保存文件夹 | 选择后使用 FileSystem Access API 直接写入该目录 |
+| 子文件夹（可选） | 在保存文件夹下创建子路径；留空则直接写入根目录 |
+| 图片处理 | 下载到本地 / 保留远程 URL |
+| 文件命名 | 推文 ID / 文章标题 |
 
-### 保存路径示例
-
-如果设置路径为 `Obsidian/X文章`，文件将保存到：
-
-```
-C:\Users\你的名字\Downloads\
-└── Obsidian\
-    └── X文章\
-        └── 作者名\
-            ├── 1234567890.md        ← Markdown 文件
-            └── imgs\
-                ├── image1.jpg       ← 本地图片
-                └── image2.png
-```
-
-### 与 Obsidian 集成
-
-**方法一（推荐）**：将 Chrome 的默认下载目录设置为 Obsidian vault 所在目录，然后在扩展中配置子文件夹路径。
-
-**方法二**：使用 Obsidian 的 [Obsidian Local REST API](https://github.com/coddingtonbear/obsidian-local-rest-api) 插件配合后续版本的扩展实现直接写入。
-
-## 📄 输出格式
+## 输出格式示例
 
 ```markdown
 ---
@@ -57,48 +75,50 @@ url: "https://x.com/user/status/123456789"
 title: "文章标题"
 author: "作者名"
 handle: "username"
-date: "2024-01-01T12:00:00.000Z"
+date: "2026-02-24T12:00:00.000Z"
 source: "x.com"
-saved: "2024-01-15T08:30:00.000Z"
-coverImage: "./imgs/cover.jpg"
+saved: "2026-02-24T12:10:00.000Z"
+coverImage: "./imgs/username_123456789_AbCdEfGhIjK.jpg"
+tweetId: "123456789"
 ---
 
 # 文章标题
 
-> **作者名** (@username)  
-> 2024年1月1日 12:00
+> **作者名** (@username)
+> 2026年2月24日 12:00
 
 正文内容...
 
-![图片说明](./imgs/image1.jpg)
+![](./imgs/username_123456789_AbCdEfGhIjK.jpg)
 ```
 
-## 🌐 支持的页面
+## 支持与限制
 
-- `https://x.com/<用户名>/status/<ID>` — 推文 / 推文串
-- `https://x.com/i/article/<ID>` — X Article 长文章
-- `https://twitter.com/...` — 同上
+支持：
 
-## ⚠️ 注意事项
+- `https://x.com/<user>/status/<id>`（必须是长文视图）
+- `https://x.com/i/article/<id>`
+- `twitter.com` 同路径
 
-- 使用前请确保文章页面已完全加载（滚动到底部）
-- 图片下载依赖 Chrome Downloads API，文件会保存到下载目录
-- 部分 X 内容需要登录才能查看，请确保在已登录状态下使用
-- 本扩展使用 DOM 解析方式，不调用任何第三方 API
+不支持：
 
-## 📂 项目结构
+- 普通推文导出
+- 推文串导出
+- 视频下载
 
-```
+## 项目结构
+
+```text
 x-long-to-markdown/
-├── manifest.json      # 扩展配置
-├── popup.html         # 弹出窗口
-├── popup.css          # 弹出窗口样式
-├── popup.js           # 弹出窗口逻辑
-├── content.js         # 内容提取脚本（注入到页面）
-├── markdown.js        # Markdown 转换引擎
-├── background.js      # 后台服务（文件下载）
-└── icons/             # 扩展图标
-    ├── icon16.png
-    ├── icon48.png
-    └── icon128.png
+├── manifest.json
+├── popup.html
+├── popup.css
+├── popup.js
+├── content.js
+├── background.js
+├── Readability.js
+├── turndown.js
+├── turndown-plugin-gfm.js
+├── CLAUDE.md
+└── icons/
 ```
