@@ -312,9 +312,8 @@ saveBtn.addEventListener('click', async () => {
         return;
       }
 
-      const safeAuthor = sanitize(data.authorHandle || data.author || 'unknown');
-      const relPath = [subPath, safeAuthor].filter(Boolean).join('/');
-      const articleDir = await mkdirp(currentDirHandle, relPath);
+      const relPath = [subPath].filter(Boolean).join('/');
+      const saveDir = await mkdirp(currentDirHandle, relPath);
 
       // Download images if needed
       const localImages = new Map();
@@ -322,13 +321,13 @@ saveBtn.addEventListener('click', async () => {
 
       if (mediaMode === 'download' && data.images?.length > 0) {
         setLoading(`正在下载 ${data.images.length} 张图片...`);
-        const imgDir = await articleDir.getDirectoryHandle('imgs', { create: true });
+        const imgDir = await saveDir.getDirectoryHandle('imgs', { create: true });
 
         for (const imgUrl of data.images) {
           try {
             const resp = await chrome.runtime.sendMessage({ action: 'fetchImage', url: imgUrl });
             if (resp?.buffer) {
-              const filename = getImgFilename(imgUrl);
+              const filename = await getUniqueFilename(imgDir, getImgFilename(imgUrl, data));
               const buf = base64ToBuffer(resp.buffer);
               await writeBinaryFile(imgDir, filename, buf);
               localImages.set(imgUrl, `./imgs/${filename}`);
@@ -344,8 +343,8 @@ saveBtn.addEventListener('click', async () => {
       const markdown = toMarkdown(data, { localImages });
 
       // Determine filename
-      const mdFilename = getMarkdownFilename(data, fileNameMode);
-      await writeTextFile(articleDir, mdFilename, markdown);
+      const mdFilename = await getUniqueFilename(saveDir, getMarkdownFilename(data, fileNameMode));
+      await writeTextFile(saveDir, mdFilename, markdown);
 
       const displayPath = `${currentDirHandle.name}/${relPath ? relPath + '/' : ''}${mdFilename}`;
       setStatus(`✅ 已保存${imageCount > 0 ? `，${imageCount} 张图片` : ''}<br><small>${displayPath}</small>`, 'success');
@@ -368,8 +367,7 @@ saveBtn.addEventListener('click', async () => {
           try {
             const resp = await chrome.runtime.sendMessage({ action: 'fetchImage', url: imgUrl });
             if (resp?.buffer && resp?.contentType) {
-              const filename = getImgFilename(imgUrl);
-              const prefixedImgFilename = `${safeAuthor}_${filename}`;
+              const prefixedImgFilename = getImgFilename(imgUrl, data);
               const buf = base64ToBuffer(resp.buffer);
               const blob = new Blob([buf], { type: resp.contentType });
               const objUrl = URL.createObjectURL(blob);
@@ -423,13 +421,74 @@ function getMarkdownFilename(data, fileNameMode) {
   return `${articleId}.md`;
 }
 
-function getImgFilename(url) {
+async function getUniqueFilename(dirHandle, filename) {
+  const { stem, ext } = splitFilename(filename);
+  let candidate = sanitizeFilename(filename);
+  let index = 2;
+  while (await fileExists(dirHandle, candidate)) {
+    candidate = `${stem}_${index}${ext}`;
+    index++;
+  }
+  return candidate;
+}
+
+function splitFilename(filename) {
+  const normalized = sanitizeFilename(filename);
+  const dot = normalized.lastIndexOf('.');
+  if (dot <= 0) return { stem: normalized, ext: '' };
+  return {
+    stem: normalized.slice(0, dot),
+    ext: normalized.slice(dot)
+  };
+}
+
+async function fileExists(dirHandle, filename) {
+  try {
+    await dirHandle.getFileHandle(filename);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeFilename(filename) {
+  const { stem, ext } = splitRawFilename(filename);
+  const safeStem = sanitize(stem || 'file');
+  const safeExt = ext ? `.${sanitize(ext)}` : '';
+  return `${safeStem}${safeExt}`;
+}
+
+function splitRawFilename(filename) {
+  const raw = String(filename || '').trim();
+  const dot = raw.lastIndexOf('.');
+  if (dot <= 0) return { stem: raw || 'file', ext: '' };
+  return {
+    stem: raw.slice(0, dot),
+    ext: raw.slice(dot + 1)
+  };
+}
+
+function getSourceId(data) {
+  if (data?.tweetId) return String(data.tweetId);
+  if (data?.articleId) return String(data.articleId);
+  const fromUrl = data?.url?.match(/\/(?:status|article)\/(\d+)/)?.[1];
+  if (fromUrl) return fromUrl;
+  return String(Date.now());
+}
+
+function getImgFilename(url, data = {}) {
   try {
     const p = new URL(url);
     const ext = (p.search.match(/[?&]format=(\w+)/) || [])[1] || 'jpg';
-    const name = p.pathname.split('/').pop() || 'image';
-    return sanitize(name) + '.' + ext;
-  } catch { return `img_${Date.now()}.jpg`; }
+    const mediaKey = p.pathname.split('/').pop() || 'image';
+    const safeAuthor = sanitize(data.authorHandle || data.author || 'unknown').slice(0, 40);
+    const sourceId = sanitize(getSourceId(data));
+    return sanitizeFilename(`${safeAuthor}_${sourceId}_${mediaKey}.${ext}`);
+  } catch {
+    const safeAuthor = sanitize(data?.authorHandle || data?.author || 'unknown').slice(0, 40);
+    const sourceId = sanitize(getSourceId(data));
+    return sanitizeFilename(`${safeAuthor}_${sourceId}_img_${Date.now()}.jpg`);
+  }
 }
 
 function base64ToBuffer(base64) {
