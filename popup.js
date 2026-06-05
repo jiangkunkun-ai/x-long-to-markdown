@@ -355,7 +355,7 @@ saveBtn.addEventListener('click', async () => {
       // So we download to flat directory with prefixed filenames
       const safeAuthor = sanitize(data.authorHandle || data.author || 'unknown');
       const mdFilename = getMarkdownFilename(data, fileNameMode);
-      const prefixedMdFilename = `${safeAuthor}_${mdFilename}`;
+      const prefixedMdFilename = mdFilename.replace(/^(\d{6}_)/, `$1${safeAuthor}_`);
 
       // Download images via background
       const localImages = new Map();
@@ -411,14 +411,28 @@ function sanitize(str) {
     .slice(0, 80) || 'file';
 }
 
+function formatDateYYMMDD(dateInput) {
+  let d = new Date(dateInput);
+  if (isNaN(d.getTime())) d = new Date();
+  const yy = String(d.getFullYear() % 100).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yy}${mm}${dd}`;
+}
+
 function getMarkdownFilename(data, fileNameMode) {
+  const datePrefix = formatDateYYMMDD(new Date());
+  let stem;
   if (fileNameMode === 'title' && data.title) {
-    return sanitize(data.title).slice(0, 80) + '.md';
+    stem = sanitize(data.title).slice(0, 80);
+  } else if (data.tweetId) {
+    stem = String(data.tweetId);
+  } else if (data.articleId) {
+    stem = String(data.articleId);
+  } else {
+    stem = data.url?.match(/\/article\/(\d+)/)?.[1] || String(Date.now());
   }
-  if (data.tweetId) return `${data.tweetId}.md`;
-  if (data.articleId) return `${data.articleId}.md`;
-  const articleId = data.url?.match(/\/article\/(\d+)/)?.[1] || String(Date.now());
-  return `${articleId}.md`;
+  return `${datePrefix}_${stem}.md`;
 }
 
 async function getUniqueFilename(dirHandle, filename) {
