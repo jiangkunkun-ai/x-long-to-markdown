@@ -60,6 +60,10 @@ body {
   gap: 5px;
 }
 
+.hidden {
+  display: none !important;
+}
+
 .label {
   display: flex;
   align-items: center;

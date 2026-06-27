@@ -46,6 +46,32 @@
       <input type="text" id="subPath" class="input" placeholder="例如: Twitter（留空则直接保存在所选文件夹下）" />
     </div>
 
+    <!-- Save Mode -->
+    <div class="section">
+      <label class="label">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="4" width="18" height="16" rx="2"/>
+          <path d="M7 8h10M7 12h10M7 16h6"/>
+        </svg>
+        保存模式
+      </label>
+      <div class="radio-group">
+        <label class="radio-item">
+          <input type="radio" name="saveMode" value="longform" checked>
+          <span>长文保存</span>
+        </label>
+        <label class="radio-item">
+          <input type="radio" name="saveMode" value="post">
+          <span>帖子保存</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="section hidden" id="postTitleSection">
+      <label class="label">帖子标题</label>
+      <input type="text" id="postTitle" class="input" placeholder="请输入本次保存的帖子标题" />
+    </div>
+
     <!-- Media Mode -->
     <div class="section">
       <label class="label">

@@ -5,7 +5,11 @@ console.log('[X→MD Content] Script loaded');
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.action !== 'extract') return false;
     try {
-        const result = extractContent(message.url || window.location.href);
+        const result = extractContent({
+            url: message.url || window.location.href,
+            mode: message.mode || 'longform',
+            title: message.title || ''
+        });
         sendResponse(result);
     } catch (error) {
         sendResponse({ error: error.message });
@@ -13,9 +17,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
 });
 
-function extractContent(url) {
+function extractContent(options) {
+    const { url, mode, title } = options;
     const isArticlePage = /\/i\/article\/\d+/.test(url);
     const isStatusPage = /\/status\/\d+/.test(url);
+
+    if (mode === 'post') {
+        if (!isStatusPage) return { error: '帖子模式仅支持 X 帖子详情页' };
+        return extractStatusPost(url, title);
+    }
 
     if (isArticlePage) return extractArticlePage(url);
     if (isStatusPage) {
@@ -25,6 +35,55 @@ function extractContent(url) {
         return extractStatusLongform(url);
     }
     return { error: '仅支持 X 长文页面' };
+}
+
+function extractStatusPost(url, customTitle) {
+    const tweetId = url.match(/\/status\/(\d+)/)?.[1] || String(Date.now());
+    const timeline = document.querySelector('[data-testid="primaryColumn"]');
+    if (!timeline) {
+        return { error: '未找到帖子详情容器' };
+    }
+
+    const tweetNodes = [...timeline.querySelectorAll('article[data-testid="tweet"]')];
+    if (tweetNodes.length === 0) {
+        return { error: '未找到帖子内容' };
+    }
+
+    const targetIndex = tweetNodes.findIndex((tweet) => {
+        return [...tweet.querySelectorAll('a[href*="/status/"]')].some((link) => {
+            const href = link.getAttribute('href') || '';
+            return href.includes(`/status/${tweetId}`);
+        });
+    });
+
+    const mainTweet = targetIndex >= 0 ? tweetNodes[targetIndex] : tweetNodes[0];
+    const comments = tweetNodes
+        .slice(targetIndex >= 0 ? targetIndex + 1 : 1)
+        .map(extractTweetNode)
+        .filter((item) => item && (item.contentMarkdown || item.images.length > 0));
+
+    const mainData = extractTweetNode(mainTweet);
+    if (!mainData) {
+        return { error: '主帖提取失败' };
+    }
+
+    return {
+        type: 'post',
+        url,
+        tweetId,
+        title: customTitle || mainData.title || `${mainData.author || '帖子'}的帖子`,
+        author: mainData.author,
+        authorHandle: mainData.authorHandle,
+        date: mainData.date,
+        coverImage: mainData.coverImage,
+        contentMarkdown: mainData.contentMarkdown,
+        textContent: mainData.textContent,
+        images: [...new Set([
+            ...(mainData.images || []),
+            ...comments.flatMap((comment) => comment.images || [])
+        ])],
+        comments
+    };
 }
 
 function extractArticlePage(url) {
@@ -155,6 +214,46 @@ function parseAuthorInfo(rawText) {
     return {
         author,
         authorHandle: handleLine.replace(/^@/, '')
+    };
+}
+
+function extractTweetNode(tweetNode) {
+    if (!tweetNode) return null;
+
+    const authorEl = tweetNode.querySelector('[data-testid="User-Name"]');
+    const { author, authorHandle } = parseAuthorInfo(authorEl?.innerText);
+    const timeEl = tweetNode.querySelector('time');
+    const date = timeEl?.getAttribute('datetime') || new Date().toISOString();
+    const tweetTextNode = tweetNode.querySelector('[data-testid="tweetText"]');
+    const textContent = tweetTextNode?.innerText?.trim() || '';
+
+    const mediaNodes = [...tweetNode.querySelectorAll('img[src*="pbs.twimg.com/media"]')];
+    const images = mediaNodes
+        .map((img) => normalizeMediaUrl(img.src))
+        .filter(Boolean);
+    const coverImage = images[0] || '';
+
+    const contentParts = [];
+    if (tweetTextNode) {
+        const turndownService = createTurndownService();
+        const textMarkdown = postProcessMarkdown(
+            turndownService.turndown(tweetTextNode.innerHTML).trim()
+        );
+        if (textMarkdown) contentParts.push(textMarkdown);
+    }
+    for (const imgUrl of images) {
+        contentParts.push(`![](${imgUrl})`);
+    }
+
+    return {
+        title: textContent.split('\n')[0] || '',
+        author,
+        authorHandle,
+        date,
+        coverImage,
+        images: [...new Set(images)],
+        textContent,
+        contentMarkdown: contentParts.join('\n\n').trim()
     };
 }
 

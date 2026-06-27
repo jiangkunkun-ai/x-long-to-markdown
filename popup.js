@@ -84,8 +84,11 @@ const folderNameEl = $('folderName');
 const saveBtn = $('saveBtn');
 const statusBox = $('statusBox');
 const subPathInput = $('subPath');
+const postTitleSection = $('postTitleSection');
+const postTitleInput = $('postTitle');
 const mediaModeInputs = document.querySelectorAll('input[name="mediaMode"]');
 const fileNameModeInputs = document.querySelectorAll('input[name="fileNameMode"]');
+const saveModeInputs = document.querySelectorAll('input[name="saveMode"]');
 const FOLDER_LABEL_KEY = 'savedFolderLabel';
 
 let currentDirHandle = null;
@@ -118,9 +121,13 @@ function isSupportedLongformUrl(url) {
   return /\/status\/\d+/.test(url) || /\/i\/article\/\d+/.test(url);
 }
 
-function requestExtraction(tabId, url) {
+function isSupportedPostUrl(url) {
+  return /\/status\/\d+/.test(url);
+}
+
+function requestExtraction(tabId, payload) {
   return new Promise((resolve, reject) => {
-    chrome.tabs.sendMessage(tabId, { action: 'extract', url }, (result) => {
+    chrome.tabs.sendMessage(tabId, { action: 'extract', ...payload }, (result) => {
       if (chrome.runtime.lastError) {
         reject(new Error(chrome.runtime.lastError.message));
         return;
@@ -131,27 +138,41 @@ function requestExtraction(tabId, url) {
 }
 
 function hasExtractedBody(data) {
-  if (!data || data.type !== 'article') return false;
-  const raw = String(data.contentMarkdown || data.textContent || '');
-  const textOnly = raw
-    .replace(/!\[[^\]]*]\([^)]*\)/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return textOnly.length >= 20;
+  if (!data) return false;
+  if (data.type === 'article') {
+    const raw = String(data.contentMarkdown || data.textContent || '');
+    const textOnly = raw
+      .replace(/!\[[^\]]*]\([^)]*\)/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return textOnly.length >= 20;
+  }
+  if (data.type === 'post') {
+    const raw = String(data.contentMarkdown || data.textContent || '');
+    const textOnly = raw
+      .replace(/!\[[^\]]*]\([^)]*\)/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return textOnly.length >= 1;
+  }
+  return false;
 }
 
 // ─── Load saved settings ──────────────────────────────────────────────────────
 async function init() {
   // Load settings
-  const s = await storageGet(['subPath', 'mediaMode', 'fileNameMode', FOLDER_LABEL_KEY]);
+  const s = await storageGet(['subPath', 'mediaMode', 'fileNameMode', 'saveMode', FOLDER_LABEL_KEY]);
   if (s.subPath) subPathInput.value = s.subPath;
   if (s.mediaMode) mediaModeInputs.forEach(r => r.checked = r.value === s.mediaMode);
   if (s.fileNameMode) fileNameModeInputs.forEach(r => r.checked = r.value === s.fileNameMode);
+  if (s.saveMode) saveModeInputs.forEach(r => r.checked = r.value === s.saveMode);
 
   savedFolderLabel = String(s[FOLDER_LABEL_KEY] || '').trim();
   if (savedFolderLabel) {
     showFolder(savedFolderLabel);
   }
+
+  syncSaveModeUI();
 
   // Load stored directory handle if available.
   // Do not show warning text in UI; re-auth is handled on actual save click.
@@ -211,11 +232,27 @@ function saveSettings() {
     subPath: subPathInput.value.trim(),
     mediaMode: [...mediaModeInputs].find(r => r.checked)?.value ?? 'download',
     fileNameMode: [...fileNameModeInputs].find(r => r.checked)?.value ?? 'title',
+    saveMode: [...saveModeInputs].find(r => r.checked)?.value ?? 'longform',
   });
 }
 subPathInput.addEventListener('input', saveSettings);
 mediaModeInputs.forEach(r => r.addEventListener('change', saveSettings));
 fileNameModeInputs.forEach(r => r.addEventListener('change', saveSettings));
+saveModeInputs.forEach(r => r.addEventListener('change', () => {
+  syncSaveModeUI();
+  saveSettings();
+}));
+
+function getSaveMode() {
+  return [...saveModeInputs].find(r => r.checked)?.value ?? 'longform';
+}
+
+function syncSaveModeUI() {
+  const saveMode = getSaveMode();
+  const isPostMode = saveMode === 'post';
+  postTitleSection.classList.toggle('hidden', !isPostMode);
+  saveBtn.lastChild.textContent = isPostMode ? ' 保存当前帖子' : ' 保存当前文章';
+}
 
 // ─── Main Save action ─────────────────────────────────────────────────────────
 saveBtn.addEventListener('click', async () => {
@@ -223,6 +260,8 @@ saveBtn.addEventListener('click', async () => {
   const subPath = subPathInput.value.trim();
   const mediaMode = [...mediaModeInputs].find(r => r.checked)?.value ?? 'download';
   const fileNameMode = [...fileNameModeInputs].find(r => r.checked)?.value ?? 'title';
+  const saveMode = getSaveMode();
+  const postTitle = postTitleInput.value.trim();
 
   setLoading('正在获取当前标签页...');
 
@@ -236,19 +275,29 @@ saveBtn.addEventListener('click', async () => {
       saveBtn.disabled = false;
       return;
     }
-    if (!isSupportedLongformUrl(url)) {
-      setStatus('❌ 仅支持 X 长文链接（例如你给的 /status/xxxx）', 'error');
+    if (saveMode === 'longform' && !isSupportedLongformUrl(url)) {
+      setStatus('❌ 长文模式仅支持 X 长文链接', 'error');
+      saveBtn.disabled = false;
+      return;
+    }
+    if (saveMode === 'post' && !isSupportedPostUrl(url)) {
+      setStatus('❌ 帖子模式仅支持 X 帖子详情页链接', 'error');
+      saveBtn.disabled = false;
+      return;
+    }
+    if (saveMode === 'post' && !postTitle) {
+      setStatus('❌ 请输入帖子标题', 'error');
       saveBtn.disabled = false;
       return;
     }
 
-    setLoading('正在提取文章内容...');
+    setLoading(saveMode === 'post' ? '正在提取帖子与评论...' : '正在提取文章内容...');
 
     // Use content script as the only extractor
     let data;
     let method = 'unknown';
     try {
-      data = await requestExtraction(tab.id, url);
+      data = await requestExtraction(tab.id, { url, mode: saveMode, title: postTitle });
       method = 'content-script';
     } catch (e) {
       console.log('[X→MD Popup] Reinjecting content extractor, error:', e.message);
@@ -258,7 +307,7 @@ saveBtn.addEventListener('click', async () => {
           target: { tabId: tab.id },
           files: ['Readability.js', 'turndown.js', 'turndown-plugin-gfm.js', 'content.js']
         });
-        data = await requestExtraction(tab.id, url);
+        data = await requestExtraction(tab.id, { url, mode: saveMode, title: postTitle });
         method = 'reinjected-content-script';
       } catch (e2) {
         data = { error: '提取失败：' + e2.message };
@@ -275,7 +324,9 @@ saveBtn.addEventListener('click', async () => {
       return;
     }
     if (!hasExtractedBody(data)) {
-      setStatus('❌ 没有提取到长文正文，请确认当前是长文展开页面后重试', 'error');
+      setStatus(saveMode === 'post'
+        ? '❌ 没有提取到帖子正文，请确认当前是帖子详情页后重试'
+        : '❌ 没有提取到长文正文，请确认当前是长文展开页面后重试', 'error');
       saveBtn.disabled = false;
       return;
     }
@@ -554,6 +605,30 @@ function toMarkdown(data, options = {}) {
     lines.push(`> **${data.author}**${h}  `);
     if (data.date) lines.push(`> ${fmtDate(data.date)}`);
     lines.push('');
+  }
+
+  if (data.type === 'post') {
+    let markdown = replaceRemoteImagesWithLocalPaths(data.contentMarkdown || '', localImages);
+    if (markdown) lines.push(markdown, '');
+
+    const comments = Array.isArray(data.comments) ? data.comments : [];
+    if (comments.length > 0) {
+      lines.push('## 评论', '');
+      comments.forEach((comment, index) => {
+        const handle = comment.authorHandle ? ` (@${comment.authorHandle})` : '';
+        lines.push(`### ${index + 1}. ${comment.author || '匿名用户'}${handle}`);
+        if (comment.date) {
+          lines.push(`> ${fmtDate(comment.date)}`);
+          lines.push('');
+        }
+        const commentMarkdown = replaceRemoteImagesWithLocalPaths(comment.contentMarkdown || '', localImages);
+        if (commentMarkdown) {
+          lines.push(commentMarkdown, '');
+        }
+      });
+    }
+
+    return lines.join('\n').trimEnd() + '\n';
   }
 
   // For articles extracted with Readability, use contentMarkdown directly
